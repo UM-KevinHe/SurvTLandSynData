@@ -1,0 +1,246 @@
+---
+title: "SurvBregDiv: Cox Proportional Hazards Model — Mahalanobis Distance Data Integration"
+output:
+  html_document:
+    toc: true
+    toc_depth: 4
+    number_sections: true
+editor_options:
+  markdown:
+    wrap: sentence
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  eval = TRUE,
+  warning = FALSE,
+  message = FALSE
+)
+```
+
+## Overview
+
+This document illustrates **Mahalanobis distance data integration** for the Cox proportional hazards model using the `SurvBregDiv` package. This setting extends the KL divergence approach and is applicable when, in addition to external regression coefficients $\widetilde{\boldsymbol{\beta}}$, the user can also provide a positive semidefinite matrix $\mathbf{A}$ summarizing the curvature of the external objective function — for example, an information matrix, a variance–covariance matrix, or variance information only.
+
+If $\mathbf{A}$ is not supplied, the function defaults to the identity matrix, reducing the Mahalanobis distance penalty to a squared Euclidean distance.
+
+Install the package if needed:
+
+```{r, eval=FALSE}
+install.packages("SurvBregDiv")
+# Or the development version:
+# remotes::install_github("UM-KevinHe/SurvBregDiv", ref = "main")
+```
+
+```{r}
+library(SurvBregDiv)
+```
+
+---
+
+## Low-Dimensional Integration
+
+### Data
+
+The dataset and external coefficients are the same as used in the KL divergence setting. The built-in dataset `ExampleData_lowdim` contains a training set (100 samples) and a test set (2000 samples) with six predictors:
+
+```{r}
+data(ExampleData_lowdim)
+
+train  <- ExampleData_lowdim$train
+test   <- ExampleData_lowdim$test
+
+z      <- train$z
+delta  <- train$status
+time   <- train$time
+strat  <- train$stratum
+
+beta_ext <- ExampleData_lowdim$beta_external_fair
+```
+
+### Fitting the Integrated Model
+
+Generate integration weights $\eta$ and fit the Mahalanobis distance–based integrated model via `cox_MDTL()`. The external coefficient $\widetilde{\boldsymbol{\beta}}$ is supplied via `beta`, and the curvature matrix $\mathbf{A}$ via `vcov`. Below we illustrate the case where no external $\mathbf{A}$ is provided (`vcov = NULL`), which defaults to the identity matrix:
+
+```{r}
+eta_list <- generate_eta(method = "exponential", n = 50, max_eta = 10)
+
+fit.cox_MDTL <- cox_MDTL(
+  z       = z,
+  delta   = delta,
+  time    = time,
+  stratum = strat,
+  beta    = beta_ext,
+  vcov    = NULL,
+  etas    = eta_list
+)
+```
+
+### Visualizing Fitted Performance
+
+Call `plot()` to visualize performance on the training data. If a test set is supplied, performance metrics are computed on the test set instead:
+
+```{r}
+plot(
+  fit.cox_MDTL,
+  test_z       = test$z,
+  test_time    = test$time,
+  test_delta   = test$status,
+  test_stratum = test$stratum,
+  criteria     = "loss"
+)
+```
+
+### Cross-Validation for Hyperparameter Tuning
+
+`cv.cox_MDTL()` performs $K$-fold cross-validation (default $K = 5$) to select the integration parameter $\eta$. Four criteria are supported:
+
+- `CIndex_pooled` and `CIndex_foldaverage` — based on Harrell's C-index
+- `LinPred` and `V&VH` — loss-based criteria
+
+```{r}
+cvfit.cox_MDTL <- cv.cox_MDTL(
+  z        = z,
+  delta    = delta,
+  time     = time,
+  stratum  = strat,
+  beta     = beta_ext,
+  etas     = eta_list,
+  vcov     = NULL,
+  nfolds   = 5,
+  criteria = "V&VH",
+  seed     = 1
+)
+```
+
+Visualize the cross-validated performance curve using `cv.plot()`:
+
+```{r}
+cv.plot(cvfit.cox_MDTL)
+```
+
+- The solid purple curve displays the cross-validated loss across different values of $\eta$.
+- The green dotted horizontal line marks the internal baseline at $\eta$ = 0, representing the model that does not incorporate external information.
+- The vertical dashed orange line indicates the optimal $\eta$ value, where the cross-validated loss is minimized.
+
+A comparison between the purple curve and the green baseline shows whether borrowing external information improves prediction performance.
+Whenever the purple curve falls below the green line, using external information ($\eta$ > 0) yields better predictive accuracy than relying solely on the internal model.
+
+---
+
+## High-Dimensional Integration
+
+In high-dimensional regimes, `SurvBregDiv` extends Mahalanobis distance–integrated Cox modeling with regularization. The penalty families, tuning parameters, and workflow mirror the KL divergence high-dimensional setting exactly — the only difference is that the Mahalanobis distance–specific functions are used for fitting and cross-validation.
+
+Two penalty families are available:
+
+- **Ridge ($\ell_2$)**: via `cox_MDTL_ridge()` and `cv.cox_MDTL_ridge()`.
+- **LASSO ($\ell_1$) / Elastic Net**: via `cox_MDTL_enet()` and `cv.cox_MDTL_enet()`.
+
+In addition to the integration weight $\eta$:
+
+- $\lambda \geq 0$: regularization strength (auto-generated if not provided).
+- $\alpha \in [0, 1]$: $\ell_1$/$\ell_2$ mixing coefficient (`alpha = 1` for LASSO, `alpha = 0` for Ridge).
+
+### Data
+
+The built-in dataset `ExampleData_highdim` contains a training set (200 samples) and a test set (2000 samples) with 50 predictors (6 signal, 44 AR(1) noise):
+
+```{r}
+data(ExampleData_highdim)
+
+train_hd <- ExampleData_highdim$train
+test_hd  <- ExampleData_highdim$test
+
+z_hd             <- train_hd$z
+delta_hd         <- train_hd$status
+time_hd          <- train_hd$time
+strat_hd         <- train_hd$stratum
+beta_external_hd <- ExampleData_highdim$beta_external
+```
+
+### Ridge Model
+
+`cox_MDTL_ridge()` fits a Mahalanobis distance–integrated Cox model with Ridge penalty for a fixed integration weight $\eta$, using an automatically generated lambda sequence:
+
+```{r}
+fit.cox_MDTL_ridge <- cox_MDTL_ridge(
+  z       = z_hd,
+  delta   = delta_hd,
+  time    = time_hd,
+  stratum = strat_hd,
+  beta    = beta_external_hd,
+  vcov    = NULL,
+  eta     = 1
+)
+```
+
+The fitted object stores, for each $\lambda$: `$lambda`, `$beta`, `$linear.predictors`, `$likelihood`, and `$data`.
+
+### LASSO / Elastic Net Model
+
+`cox_MDTL_enet()` fits a Mahalanobis distance–integrated Cox model with elastic-net penalty. The example below uses the LASSO special case (`alpha = 1`):
+
+```{r}
+fit.cox_MDTL_LASSO <- cox_MDTL_enet(
+  z       = z_hd,
+  delta   = delta_hd,
+  time    = time_hd,
+  stratum = strat_hd,
+  beta    = beta_external_hd,
+  vcov    = NULL,
+  eta     = 1,
+  alpha   = 1    # LASSO penalty
+)
+```
+
+The fitted object stores: `$lambda`, `$beta`, `$likelihood`, `$data`.
+
+Visualize performance using `plot()`:
+
+```{r}
+plot(
+  fit.cox_MDTL_LASSO,
+  test_z       = test_hd$z,
+  test_time    = test_hd$time,
+  test_delta   = test_hd$status,
+  test_stratum = test_hd$stratum,
+  criteria     = "loss"
+)
+```
+
+The plot shows:
+
+- Loss or C-index versus $\lambda$ on a reversed log10 scale (larger penalties on the left).
+- A vertical dashed orange line marking the optimal $\lambda$ where loss is minimized.
+
+### Cross-Validation for Penalized Models
+
+`cv.cox_MDTL_enet()` tunes the integration parameter $\eta$ via K-fold cross-validation, scanning over a $\lambda$ path for each candidate $\eta$. The supported cross-validation criteria are: `CIndex_pooled`, `CIndex_foldaverage`, `LinPred`, and `V&VH`.
+
+```{r}
+eta_grid_hd <- generate_eta(method = "exponential", n = 50, max_eta = 100)
+
+cvfit.cox_MDTL_LASSO <- cv.cox_MDTL_enet(
+  z           = z_hd,
+  delta       = delta_hd,
+  time        = time_hd,
+  stratum     = strat_hd,
+  beta        = beta_external_hd,
+  vcov        = NULL,
+  etas        = eta_grid_hd,
+  alpha       = 1,
+  nfolds      = 5,
+  cv.criteria = "V&VH",
+  seed        = 1
+)
+```
+
+---
+
+## Notes
+
+- The stratified model is the default; assigning all subjects to one stratum recovers the conventional non-stratified Cox model.
+- When `vcov = NULL`, the identity matrix is used, reducing the Mahalanobis penalty to squared Euclidean distance.
+- For cross-validation criteria details, refer to the package documentation (Appendix: CV Criteria).
+```

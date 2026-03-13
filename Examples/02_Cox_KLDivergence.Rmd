@@ -1,0 +1,274 @@
+---
+title: "SurvBregDiv: Cox Proportional Hazards Model — Kullback–Leibler Divergence Data Integration"
+output:
+  html_document:
+    toc: true
+    toc_depth: 4
+    number_sections: true
+editor_options:
+  markdown:
+    wrap: sentence
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  eval = TRUE,
+  warning = FALSE,
+  message = FALSE
+)
+```
+
+## Overview
+
+This document illustrates **Kullback–Leibler (KL) divergence data integration** for the Cox proportional hazards model using the `SurvBregDiv` package. This setting applies when external individual-level data are inaccessible (e.g., due to data governance or privacy regulations), and only summary-level external information is available — specifically, estimated regression coefficients $\widetilde{\boldsymbol{\beta}}$ or an external risk score $r(Z, \widetilde{\boldsymbol{\beta}})$.
+
+Install the package if needed:
+
+```{r, eval=FALSE}
+install.packages("SurvBregDiv")
+# Or the development version:
+# remotes::install_github("UM-KevinHe/SurvBregDiv", ref = "main")
+```
+
+```{r}
+library(SurvBregDiv)
+```
+
+---
+
+## Low-Dimensional Integration
+
+### Data
+
+The built-in dataset `ExampleData_lowdim` contains a training set (100 samples) and a test set (2000 samples) with six predictors. We extract the training components and the corresponding external regression coefficients $\widetilde{\boldsymbol{\beta}}$:
+
+```{r}
+data(ExampleData_lowdim)
+
+train  <- ExampleData_lowdim$train
+test   <- ExampleData_lowdim$test
+
+z      <- train$z
+delta  <- train$status
+time   <- train$time
+strat  <- train$stratum
+
+beta_ext <- ExampleData_lowdim$beta_external_fair
+```
+
+### Fitting the Integrated Model
+
+We first generate a suitable range of integration weights $\eta$ using `generate_eta()`, then fit the KL divergence–based integrated model via `coxkl()`. The external regression coefficient $\widetilde{\boldsymbol{\beta}}$ is passed via the `beta` argument.
+
+- $\eta = 0$ corresponds to the standard internal-only Cox model.
+- Larger values of $\eta$ increase the influence of the external information.
+
+```{r}
+eta_list <- generate_eta(method = "exponential", n = 50, max_eta = 10)
+
+fit.coxkl <- coxkl(
+  z       = z,
+  delta   = delta,
+  time    = time,
+  stratum = strat,
+  beta    = beta_ext,
+  etas    = eta_list
+)
+```
+
+Alternatively, instead of providing $\widetilde{\boldsymbol{\beta}}$ directly, users may supply an external risk score vector via the `RS` argument:
+
+```{r}
+RS_ext <- as.matrix(z) %*% as.matrix(beta_ext)
+
+fit.coxkl.RS <- coxkl(
+  z       = z,
+  delta   = delta,
+  time    = time,
+  stratum = strat,
+  RS      = RS_ext,
+  etas    = eta_list
+)
+```
+
+### Handling Tied Event Times
+
+For datasets with tied event times (common when follow-up is recorded on a coarse scale), use `coxkl_ties()`, which supports `"breslow"` and `"exact"` tie-handling methods. The Breslow method is computationally efficient and suitable for moderate ties; the exact method is more accurate for extensive ties at greater computational cost.
+
+```{r}
+time_ties <- round(time, 2)   # Rounding introduces ties for demonstration
+
+fit.coxkl.ties <- coxkl_ties(
+  z       = z,
+  delta   = delta,
+  time    = time_ties,
+  stratum = strat,
+  beta    = beta_ext,
+  etas    = eta_list,
+  ties    = "breslow"
+)
+```
+
+### Cross-Validation for Hyperparameter Tuning
+
+The function `cv.coxkl()` performs $K$-fold cross-validation (default $K = 5$) to select the integration parameter $\eta$. Four criteria are supported:
+
+- `CIndex_pooled` and `CIndex_foldaverage` — based on Harrell's C-index
+- `LinPred` and `V&VH` — loss-based criteria
+
+```{r}
+cvfit.coxkl <- cv.coxkl(
+  z        = z,
+  delta    = delta,
+  time     = time,
+  stratum  = strat,
+  beta     = beta_ext,
+  etas     = eta_list,
+  nfolds   = 5,
+  criteria = "V&VH",
+  seed     = 1
+)
+```
+
+The cross-validated performance curve can be visualized using `cv.plot()`:
+
+```{r}
+cv.plot(cvfit.coxkl)
+```
+
+The plot shows:
+
+- A solid purple curve displaying cross-validated loss across values of $\eta$.
+- A green dotted horizontal line marking the internal baseline at $\eta = 0$.
+- A vertical dashed orange line indicating the optimal $\eta$ (minimum cross-validated loss).
+
+When the purple curve falls below the green line, borrowing external information ($\eta > 0$) improves predictive accuracy over the internal-only model.
+
+---
+
+## High-Dimensional Integration
+
+In high-dimensional regimes (many predictors relative to sample size), `SurvBregDiv` extends KL divergence–integrated Cox modeling with regularization. Two penalty families are available:
+
+- **Ridge ($\ell_2$)**: shrinks coefficients toward zero, yielding dense solutions — via `coxkl_ridge()`.
+- **LASSO ($\ell_1$) / Elastic Net**: enables sparse variable selection — via `coxkl_enet()`.
+
+In addition to the integration weight $\eta$, these functions involve:
+
+- $\lambda \geq 0$: regularization strength.
+- $\alpha \in [0, 1]$: mixing coefficient controlling the $\ell_1$/$\ell_2$ balance (`alpha = 1` for LASSO, `alpha = 0` for Ridge).
+
+### Data
+
+The built-in dataset `ExampleData_highdim` contains a training set (200 samples) and a test set (2000 samples) with 50 predictors (6 signal variables, 44 AR(1) noise variables):
+
+```{r}
+data(ExampleData_highdim)
+
+train_hd <- ExampleData_highdim$train
+test_hd  <- ExampleData_highdim$test
+
+z_hd             <- train_hd$z
+delta_hd         <- train_hd$status
+time_hd          <- train_hd$time
+strat_hd         <- train_hd$stratum
+beta_external_hd <- ExampleData_highdim$beta_external
+```
+
+### Ridge Model
+
+`coxkl_ridge()` fits a KL-integrated Cox model with Ridge penalty. If $\lambda$ is not provided, the function automatically generates a decreasing lambda path.
+
+```{r}
+fit.coxkl_ridge <- coxkl_ridge(
+  z       = z_hd,
+  delta   = delta_hd,
+  time    = time_hd,
+  stratum = strat_hd,
+  beta    = beta_external_hd,
+  eta     = 1
+)
+```
+
+The fitted object stores, for each $\lambda$: `$lambda`, `$beta`, `$linear.predictors`, `$likelihood`, and `$data`.
+
+### LASSO / Elastic Net Model
+
+`coxkl_enet()` fits a KL-integrated Cox model with elastic-net penalty. The example below uses the LASSO special case (`alpha = 1`):
+
+```{r}
+fit.coxkl_LASSO <- coxkl_enet(
+  z       = z_hd,
+  delta   = delta_hd,
+  time    = time_hd,
+  stratum = strat_hd,
+  beta    = beta_external_hd,
+  eta     = 1,
+  alpha   = 1    # LASSO penalty
+)
+```
+
+The fitted object stores: `$lambda`, `$beta`, `$likelihood`, `$data`.
+
+Visualize performance using `plot()`:
+
+```{r}
+plot(
+  fit.coxkl_LASSO,
+  test_z       = test_hd$z,
+  test_time    = test_hd$time,
+  test_delta   = test_hd$status,
+  test_stratum = test_hd$stratum,
+  criteria     = "loss"
+)
+```
+
+### Cross-Validation for Penalized Models
+
+`cv.coxkl_enet()` tunes the integration parameter $\eta$ via K-fold cross-validation, scanning over a $\lambda$ path for each candidate $\eta$. For each $\eta$, the procedure selects the best $\lambda$ and aggregates performance across folds.
+
+```{r}
+eta_grid_hd <- generate_eta(method = "exponential", n = 50, max_eta = 50)
+
+cvfit.coxkl_LASSO <- cv.coxkl_enet(
+  z           = z_hd,
+  delta       = delta_hd,
+  time        = time_hd,
+  stratum     = strat_hd,
+  beta        = beta_external_hd,
+  etas        = eta_grid_hd,
+  alpha       = 1,
+  nfolds      = 5,
+  cv.criteria = "V&VH",
+  seed        = 1
+)
+```
+
+The best $\lambda$ for each $\eta$ is accessible via:
+
+```{r}
+head(cvfit.coxkl_LASSO$integrated_stat.best_per_eta)
+```
+
+Visualize performance versus $\eta$:
+
+```{r}
+cv.plot(cvfit.coxkl_LASSO)
+```
+- The solid purple curve displays the cross-validated loss across different values of $\eta$.
+- The green dotted horizontal line marks the internal baseline at $\eta$ = 0, representing the model that does not incorporate external information.
+- The vertical dashed orange line indicates the optimal $\eta$ value, where the cross-validated loss is minimized.
+
+A comparison between the purple curve and the green baseline shows whether borrowing external information improves prediction performance.
+Whenever the purple curve falls below the green line, using external information ($\eta$ > 0) yields better predictive accuracy than relying solely on the internal model.
+
+Use `cv.coxkl_ridge()` analogously for ridge cross-validation.
+
+---
+
+## Notes
+
+- The stratified model is the default; assigning all subjects to one stratum recovers the conventional non-stratified Cox model.
+- When no `stratum` argument is provided, all subjects are automatically assigned to a single stratum.
+- For cross-validation criteria details, refer to the package documentation (Appendix: CV Criteria).
+```

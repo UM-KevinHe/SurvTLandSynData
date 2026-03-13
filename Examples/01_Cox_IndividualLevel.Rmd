@@ -1,0 +1,130 @@
+---
+title: "SurvBregDiv: Cox Proportional Hazards Model — Individual-Level External Data Integration"
+output:
+  html_document:
+    toc: true
+    toc_depth: 4
+    number_sections: true
+editor_options:
+  markdown:
+    wrap: sentence
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  eval = TRUE,
+  warning = FALSE,
+  message = FALSE
+)
+```
+
+## Overview
+
+This document illustrates **individual-level external data integration** for the Cox proportional hazards model using the `SurvBregDiv` package. This setting applies when full covariate and outcome data from an external cohort are accessible (covariates, event indicators, and follow-up times). Integration is performed via a weighted pseudo-likelihood framework.
+
+Install the package if needed:
+
+```{r, eval=FALSE}
+install.packages("SurvBregDiv")
+# Or the development version:
+# remotes::install_github("UM-KevinHe/SurvBregDiv", ref = "main")
+```
+
+```{r}
+library(SurvBregDiv)
+```
+
+---
+
+## Data
+
+The built-in dataset `ExampleData_indi` contains time-to-event data from both internal and external sources, including covariate matrices, stratum information, event indicators, and event times.
+
+```{r}
+data(ExampleData_indi)
+
+z_int       <- ExampleData_indi$internal$z
+delta_int   <- ExampleData_indi$internal$status
+time_int    <- ExampleData_indi$internal$time
+stratum_int <- ExampleData_indi$internal$stratum
+
+z_ext       <- ExampleData_indi$external$z
+delta_ext   <- ExampleData_indi$external$status
+time_ext    <- ExampleData_indi$external$time
+stratum_ext <- ExampleData_indi$external$stratum
+```
+
+---
+
+## Fitting the Integrated Model
+
+The function `cox_indi()` fits a sequence of weighted stratified Cox models integrating internal and external datasets through a list of integration weights $\eta$ (supplied via `etas`):
+
+- $\eta = 0$ corresponds to the standard Cox model with no external contribution.
+- Larger values of $\eta$ increasingly pull the estimated coefficients toward the external information.
+
+The user should rely on prior knowledge or problem-specific considerations to determine an appropriate range of $\eta$ values.
+
+```{r}
+eta_list <- generate_eta(method = "exponential", n = 50, max_eta = 100)
+
+fit.cox_indi <- cox_indi(
+  z_int       = z_int,
+  delta_int   = delta_int,
+  time_int    = time_int,
+  stratum_int = stratum_int,
+  z_ext       = z_ext,
+  delta_ext   = delta_ext,
+  time_ext    = time_ext,
+  stratum_ext = stratum_ext,
+  etas        = eta_list
+)
+```
+
+---
+
+## Cross-Validation for Hyperparameter Tuning
+
+For hyperparameter tuning of $\eta$, we select the value yielding the best predictive performance via cross-validation. Four criteria are supported:
+
+- `CIndex_pooled` and `CIndex_foldaverage` — based on Harrell's C-index
+- `LinPred` and `V&VH` — loss-based criteria
+
+The example below uses the `"V&VH"` criterion with 5-fold cross-validation:
+
+```{r}
+cvfit.cox_indi <- cv.cox_indi(
+  z_int       = z_int,
+  delta_int   = delta_int,
+  time_int    = time_int,
+  stratum_int = stratum_int,
+  z_ext       = z_ext,
+  delta_ext   = delta_ext,
+  time_ext    = time_ext,
+  stratum_ext = stratum_ext,
+  etas        = eta_list,
+  nfolds      = 5,
+  criteria    = "V&VH"
+)
+```
+
+The cross-validated performance curve from hyperparameter tuning functions `cv.cox_indi()` can be visualized directly using `cv.plot()`:
+
+```{r}
+cv.plot(cvfit.cox_indi)
+```
+
+- The solid purple curve displays the cross-validated loss across different values of $\eta$.
+- The green dotted horizontal line marks the internal baseline at $\eta$ = 0, representing the model that does not incorporate external information.
+- The vertical dashed orange line indicates the optimal $\eta$ value, where the cross-validated loss is minimized.
+
+A comparison between the purple curve and the green baseline shows whether borrowing external information improves prediction performance.
+Whenever the purple curve falls below the green line, using external information ($\eta$ > 0) yields better predictive accuracy than relying solely on the internal model.
+
+---
+
+## Notes
+
+- The stratified model is the default. All subjects assigned to a single stratum recovers the conventional non-stratified Cox model.
+- The `stratum` argument accommodates between-cluster heterogeneity (e.g., multi-site enrollment, matched designs).
+- For cross-validation criteria details, refer to the package documentation (Appendix: CV Criteria).
